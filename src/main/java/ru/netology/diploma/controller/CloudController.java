@@ -11,7 +11,7 @@ import ru.netology.diploma.dto.*;
 import ru.netology.diploma.service.AuthTokenService;
 import ru.netology.diploma.service.FileStorageService;
 
-import java.io.IOException;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import ru.netology.diploma.service.FileStorageService.FileInfo;
@@ -32,20 +32,25 @@ public class CloudController {
 
     @PostMapping("/login")
     public ResponseEntity<LoginResponse> login(@RequestBody LoginRequest request) {
+        log.info("Login attempt for user: {}", request.getLogin());
         if (request.getLogin() == null || request.getLogin().isBlank()) {
+            log.warn("Login attempt with empty login");
             throw new ru.netology.diploma.exception.BadRequestException("Login is required");
         }
         if (request.getPassword() == null || request.getPassword().isBlank()) {
+            log.warn("Login attempt with empty password");
             throw new ru.netology.diploma.exception.BadRequestException("Password is required");
         }
 
         String token = authTokenService.createToken(request.getLogin());
+        log.info("Login successful for user: {}", request.getLogin());
         LoginResponse response = new LoginResponse(token);
         return ResponseEntity.ok(response);
     }
 
     @PostMapping("/logout")
     public ResponseEntity<Void> logout(@RequestHeader("auth-token") String token) {
+        log.info("Logout request received");
         authTokenService.revokeToken(token);
         return ResponseEntity.ok().build();
     }
@@ -56,6 +61,7 @@ public class CloudController {
             @RequestParam("filename") String filename,
             @RequestParam("file") MultipartFile file) {
 
+        log.info("Upload request for file: {} (size: {} bytes)", filename, file.getSize());
         validateToken(token);
         validateFilename(filename);
 
@@ -68,15 +74,12 @@ public class CloudController {
             @RequestHeader("auth-token") String token,
             @RequestParam("filename") String filename) {
 
+        log.info("Delete request for file: {}", filename);
         validateToken(token);
         validateFilename(filename);
 
-        try {
-            fileStorageService.deleteFile(filename);
-            return ResponseEntity.ok().build();
-        } catch (RuntimeException e) {
-            throw new ru.netology.diploma.exception.BadRequestException("Error deleting file: " + e.getMessage());
-        }
+        fileStorageService.deleteFile(filename);
+        return ResponseEntity.ok().build();
     }
 
     @GetMapping("/file")
@@ -84,19 +87,15 @@ public class CloudController {
             @RequestHeader("auth-token") String token,
             @RequestParam("filename") String filename) {
 
+        log.info("Download request for file: {}", filename);
         validateToken(token);
         validateFilename(filename);
 
-        try {
-            byte[] bytes = java.nio.file.Files.readAllBytes(
-                    fileStorageService.baseLocation().resolve(filename).normalize());
-            return ResponseEntity.ok()
-                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
-                    .contentType(MediaType.APPLICATION_OCTET_STREAM)
-                    .body(bytes);
-        } catch (IOException e) {
-            throw new ru.netology.diploma.exception.BadRequestException("Error downloading file: " + e.getMessage());
-        }
+        byte[] bytes = fileStorageService.loadFileBytes(filename);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
+                .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .body(bytes);
     }
 
     @PutMapping("/file")
@@ -105,19 +104,17 @@ public class CloudController {
             @RequestParam("filename") String oldFilename,
             @RequestBody RenameRequest request) {
 
+        log.info("Rename request: {} -> {}", oldFilename, request.getName());
         validateToken(token);
         validateFilename(oldFilename);
 
         if (request.getName() == null || request.getName().isBlank()) {
+            log.warn("Rename request with empty new name");
             throw new ru.netology.diploma.exception.BadRequestException("New file name is required");
         }
 
-        try {
-            fileStorageService.renameFile(oldFilename, request.getName());
-            return ResponseEntity.ok().build();
-        } catch (RuntimeException e) {
-            throw new ru.netology.diploma.exception.BadRequestException("Error renaming file: " + e.getMessage());
-        }
+        fileStorageService.renameFile(oldFilename, request.getName());
+        return ResponseEntity.ok().build();
     }
 
     @GetMapping("/list")
@@ -125,34 +122,34 @@ public class CloudController {
             @RequestHeader("auth-token") String token,
             @RequestParam(value = "limit", required = false) Integer limit) {
 
+        log.info("List files request (limit: {})", limit);
         validateToken(token);
 
-        var files = limit != null
-                ? fileStorageService.listFiles(limit)
-                : fileStorageService.listFiles(null);
+        List<FileInfo> files = fileStorageService.listFiles(limit);
 
-        java.util.Map<String, Object> result = new java.util.LinkedHashMap<>();
-        for (FileInfo info : files) {
-            java.util.Map<String, Object> fileMap = new java.util.LinkedHashMap<>();
-            fileMap.put("filename", info.filename());
-            fileMap.put("size", info.size());
-            result.put(info.filename(), fileMap);
-        }
+        Map<String, Object> result = files.stream()
+                .collect(Collectors.toMap(
+                        FileInfo::filename,
+                        info -> Map.of("filename", info.filename(), "size", info.size()),
+                        (a, b) -> a,
+                        java.util.LinkedHashMap::new
+                ));
 
+        log.info("Returning {} files to client", result.size());
         return ResponseEntity.ok(result);
     }
 
     private void validateToken(String token) {
         if (!authTokenService.isValidToken(token)) {
+            log.warn("Unauthorized request with invalid token");
             throw new ru.netology.diploma.exception.UnauthorizedException("Unauthorized");
         }
     }
 
     private void validateFilename(String filename) {
         if (filename == null || filename.isBlank()) {
+            log.warn("Request with empty filename");
             throw new ru.netology.diploma.exception.BadRequestException("Filename is required");
         }
     }
-
-
 }
